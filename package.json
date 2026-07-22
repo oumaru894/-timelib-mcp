@@ -1,0 +1,23 @@
+{
+  "name": "timelib-mcp",
+  "version": "1.0.0",
+  "description": "MCP server that lets an AI agent add and manage products in the TimeLib Medusa store via the Admin API.",
+  "type": "module",
+  "private": true,
+  "bin": {
+    "timelib-mcp": "src/index.mjs"
+  },
+  "scripts": {
+    "start": "node src/index.mjs",
+    "start:http": "node src/http-server.mjs",
+    "create-key": "node scripts/create-api-key.mjs",
+    "smoke": "node scripts/smoke-test.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.12.0",
+    "express": "^4.22.2"
+  }
+}
