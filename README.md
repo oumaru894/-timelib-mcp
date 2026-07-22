@@ -166,18 +166,44 @@ claude mcp add --transport http timelib-remote https://YOUR-MCP-DOMAIN.up.railwa
 }
 ```
 
-**Claude.ai web / mobile** — custom connectors require **OAuth**, not a static
-token, so this server needs an added OAuth layer before the web/mobile connector
-will accept it. That's a separate (larger) piece of work — see below.
+**Claude.ai web / mobile** — uses OAuth (see next section). No token to paste;
+you approve access with your owner password in the browser.
 
-### What's left for claude.ai web/mobile
+---
 
-claude.ai's "custom connector" flow performs OAuth discovery against the server;
-there's no field to paste a bearer token. To support it, the server must add:
-`/.well-known/oauth-protected-resource`, `/.well-known/oauth-authorization-server`,
-dynamic client registration, an authorize endpoint, and a token endpoint (PKCE).
-The MCP SDK provides scaffolding (`@modelcontextprotocol/sdk/server/auth`) but it's
-a meaningful build + test cycle. Ask and it can be added as Stage 2.
+## OAuth for claude.ai web / mobile
+
+claude.ai custom connectors authenticate via OAuth, not a static token. The
+hosted server implements a full OAuth 2.1 flow (metadata discovery, dynamic
+client registration, authorize + token endpoints, PKCE, refresh tokens). It's
+**stateless** — client registrations and tokens are signed JWTs, so it survives
+Railway redeploys with no database. Access is gated by a single owner password.
+
+### Enable it
+
+Add two more variables to the Railway service and redeploy:
+
+```
+OWNER_PASSWORD   = <a password you'll type to approve access>
+OAUTH_JWT_SECRET = <64+ random hex chars: node -e "console.log(require('crypto').randomBytes(48).toString('hex'))">
+```
+
+`PUBLIC_URL` is auto-detected from Railway's `RAILWAY_PUBLIC_DOMAIN`. The static
+`MCP_AUTH_TOKEN` keeps working for Claude Code/Desktop at the same time.
+
+### Connect claude.ai
+
+1. claude.ai → **Settings → Connectors → Add custom connector**.
+2. URL: `https://YOUR-MCP-DOMAIN.up.railway.app/mcp`
+3. Claude discovers the OAuth endpoints and opens a login page → enter your
+   `OWNER_PASSWORD` → **Authorize**.
+4. The `timelib` tools appear in claude.ai (web and mobile).
+
+Health check shows which modes are active:
+
+```bash
+curl https://YOUR-MCP-DOMAIN.up.railway.app/    # -> "auth":{"static_token":true,"oauth":true}
+```
 
 ---
 
@@ -189,3 +215,4 @@ a meaningful build + test cycle. Ask and it can be added as Stage 2.
 - The secret API key has full admin access. Keep `.env` out of version control (already in `.gitignore`) and revoke the key in the Medusa admin if it leaks.
 - Product **images** are passed as public URLs. To upload local files first, use the Medusa admin UI or extend the server with the `/admin/uploads` endpoint via `medusa_admin_request`.
 - **Hosted server = full admin access behind one token.** Anyone with the `MCP_AUTH_TOKEN` and the URL can manage your store. Use a long random token, store it only in Railway variables + your client config, and rotate it (change the variable, redeploy) if it leaks.
+- **OAuth secrets:** `OWNER_PASSWORD` is your login to approve claude.ai access — make it strong. Changing `OAUTH_JWT_SECRET` (or a redeploy that loses it) invalidates all issued tokens and registered connectors, so clients must reconnect. Keep it stable in Railway variables.
