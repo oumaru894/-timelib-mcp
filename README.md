@@ -26,6 +26,22 @@ and the agent creates it.
 | Orders / Customers | `list_orders`, `get_order`, `list_customers` |
 | Anything else | `medusa_admin_request` (raw Admin API escape hatch) |
 
+### Frontend content (Sanity) — optional
+
+When `SANITY_PROJECT_ID` + `SANITY_API_TOKEN` are set, the agent also gains tools
+to edit the storefront content managed in Sanity:
+
+| Area | Tools |
+|------|-------|
+| Site content | `get_site_content`, `update_site_settings` |
+| Hero carousel | `set_hero_carousel`, `add_hero_slide`, `update_hero_slide`, `remove_hero_slide` |
+| Blog | `list_blog_posts`, `get_blog_post`, `create_blog_post`, `update_blog_post`, `delete_blog_post` |
+| Images | `sanity_upload_image` |
+
+> The token **must have Editor (write) permission** in Sanity. A read-only token
+> lets the agent read content but every edit fails with `permission "create" required`.
+> Create one at manage.sanity.io → your project → API → Tokens → Editor.
+
 ---
 
 ## Setup (one time)

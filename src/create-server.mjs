@@ -5,7 +5,12 @@ import {
   CallToolRequestSchema,
   ListToolsRequestSchema,
 } from "@modelcontextprotocol/sdk/types.js";
-import { tools, fail } from "./tools.mjs";
+import { tools as medusaTools, fail } from "./tools.mjs";
+import { sanityTools } from "./sanity-tools.mjs";
+import { sanityConfig } from "./sanity-client.mjs";
+
+// Sanity (frontend content) tools are only exposed when Sanity is configured.
+const tools = sanityConfig.configured ? [...medusaTools, ...sanityTools] : medusaTools;
 
 const toolMap = new Map(tools.map((t) => [t.name, t]));
 
