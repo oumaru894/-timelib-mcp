@@ -11,7 +11,8 @@
     "start": "node src/index.mjs",
     "start:http": "node src/http-server.mjs",
     "create-key": "node scripts/create-api-key.mjs",
-    "smoke": "node scripts/smoke-test.mjs"
+    "smoke": "node scripts/smoke-test.mjs",
+    "seed:sanity": "node scripts/seed-sanity.mjs"
   },
   "engines": {
     "node": ">=20"
