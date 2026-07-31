@@ -63,6 +63,27 @@ async function makeCoverImage(url) {
   return { _type: "image", asset: { _type: "reference", _ref: asset._id } };
 }
 
+// The storefront uses Next.js <Image>, which only optimizes images from the
+// site's own origin or whitelisted remote hosts (cdn.sanity.io is whitelisted).
+// So if a slide points at an arbitrary EXTERNAL http(s) URL, upload it to Sanity
+// and reference the asset (renders reliably). Relative paths (/images/...) and
+// already-hosted Sanity CDN urls are left as-is.
+async function prepareSlideImage(slide) {
+  const url = slide.imageUrl;
+  const isExternal = typeof url === "string" && /^https?:\/\//i.test(url);
+  const isSanityCdn = typeof url === "string" && /(^|\/\/)cdn\.sanity\.io\//i.test(url);
+  if (isExternal && !isSanityCdn) {
+    try {
+      const asset = await sanityUploadImageFromUrl(url, "hero-slide");
+      return { ...slide, image: { _type: "image", asset: { _type: "reference", _ref: asset._id } } };
+    } catch {
+      // Fall back to the raw URL if upload fails; better than dropping the slide.
+      return slide;
+    }
+  }
+  return slide;
+}
+
 export const sanityTools = [
   {
     name: "get_site_content",
@@ -143,7 +164,7 @@ export const sanityTools = [
     },
     handler: async ({ slides }) => {
       await ensureSettingsDoc();
-      const heroSlides = (slides || []).map(normalizeSlide);
+      const heroSlides = await Promise.all((slides || []).map((s) => prepareSlideImage(normalizeSlide(s))));
       const res = await sanityMutate([{ patch: { id: SETTINGS_ID, set: { heroSlides } } }]);
       return ok({ slideCount: heroSlides.length, result: res.results || res });
     },
@@ -166,7 +187,7 @@ export const sanityTools = [
     },
     handler: async (args) => {
       await ensureSettingsDoc();
-      const slide = normalizeSlide(args);
+      const slide = await prepareSlideImage(normalizeSlide(args));
       // setIfMissing makes the first append safe when heroSlides doesn't exist yet.
       const res = await sanityMutate([
         { patch: { id: SETTINGS_ID, setIfMissing: { heroSlides: [] }, insert: { after: "heroSlides[-1]", items: [slide] } } },
@@ -197,7 +218,17 @@ export const sanityTools = [
       let i = typeof index === "number" ? index : slides.findIndex((sl) => sl._key === key);
       if (i < 0 || i >= slides.length) return fail(`No hero slide at index/key (have ${slides.length} slides).`);
       const set = {};
-      for (const k of ["imageUrl", "heading", "accent", "subtext", "ctaLabel", "ctaLink", "alt"]) {
+      // If a new external image URL is given, host it on Sanity so it renders.
+      if (fields.imageUrl !== undefined) {
+        const prepared = await prepareSlideImage({ imageUrl: fields.imageUrl });
+        if (prepared.image) {
+          set[`heroSlides[${i}].image`] = prepared.image;
+        } else {
+          set[`heroSlides[${i}].imageUrl`] = fields.imageUrl;
+        }
+        delete fields.imageUrl;
+      }
+      for (const k of ["heading", "accent", "subtext", "ctaLabel", "ctaLink", "alt"]) {
         if (fields[k] !== undefined) set[`heroSlides[${i}].${k}`] = fields[k];
       }
       if (!Object.keys(set).length) return fail("No fields to update.");

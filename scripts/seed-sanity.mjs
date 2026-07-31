@@ -15,7 +15,9 @@ const call = async (name, args = {}) => {
   return JSON.parse(text);
 };
 
-const IMG = "https://www.timelib.com/images/TimeLib-Contents";
+// Relative to the storefront's /public folder. Relative paths are same-origin,
+// so Next.js <Image> serves them without needing a remote-domain allowlist entry.
+const IMG = "/images/TimeLib-Contents";
 const CTA = { ctaLabel: "Shop Now", ctaLink: "/store" };
 
 const slides = [
