@@ -15,9 +15,10 @@ const call = async (name, args = {}) => {
   return JSON.parse(text);
 };
 
-// Relative to the storefront's /public folder. Relative paths are same-origin,
-// so Next.js <Image> serves them without needing a remote-domain allowlist entry.
-const IMG = "/images/TimeLib-Contents";
+// Absolute (valid) URLs to the storefront's public images. The seed uploads
+// these into Sanity as image assets (served from cdn.sanity.io, which IS in the
+// Next.js image allowlist), so slides render and the Studio URL field stays clean.
+const IMG = "https://www.timelib.com/images/TimeLib-Contents";
 const CTA = { ctaLabel: "Shop Now", ctaLink: "/store" };
 
 const slides = [

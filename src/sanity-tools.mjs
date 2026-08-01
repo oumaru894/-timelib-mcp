@@ -75,7 +75,9 @@ async function prepareSlideImage(slide) {
   if (isExternal && !isSanityCdn) {
     try {
       const asset = await sanityUploadImageFromUrl(url, "hero-slide");
-      return { ...slide, image: { _type: "image", asset: { _type: "reference", _ref: asset._id } } };
+      // Use the uploaded Sanity asset and drop the raw imageUrl so the Studio's
+      // URL field isn't left holding a value (and the frontend uses the asset).
+      return { ...slide, imageUrl: undefined, image: { _type: "image", asset: { _type: "reference", _ref: asset._id } } };
     } catch {
       // Fall back to the raw URL if upload fails; better than dropping the slide.
       return slide;
