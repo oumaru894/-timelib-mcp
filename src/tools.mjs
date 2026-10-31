@@ -1,5 +1,6 @@
 // Tool definitions shared by the stdio (local) and HTTP (hosted) servers.
 import { medusa } from "./medusa-client.mjs";
+import { rehostEntries, uploadEntry, dedupeUrls, describeEntry } from "./image-utils.mjs";
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -11,6 +12,40 @@ export const fail = (message) => ({
   content: [{ type: "text", text: `ERROR: ${message}` }],
   isError: true,
 });
+
+// Shared, strict-JSON-Schema-safe shape for an image input. No oneOf/anyOf;
+// every field has a concrete type so strict clients (e.g. Gemini) accept it.
+// A plain URL string is also accepted at runtime and coerced to { url }.
+const imageItemSchema = {
+  type: "object",
+  description:
+    "An image. Use { url } for a public image URL, or { base64, filename? } " +
+    "for raw image bytes when you have a photo but no URL. External URLs are " +
+    "re-hosted to the store bucket automatically. A plain URL string also works.",
+  properties: {
+    url: { type: "string", description: "Public image URL (http/https)." },
+    base64: {
+      type: "string",
+      description:
+        "Base64-encoded image data; a 'data:image/...;base64,' prefix is optional. " +
+        "Use this when you were given a photo/attachment instead of a URL.",
+    },
+    filename: { type: "string", description: "Optional filename, e.g. 'front.jpg'." },
+  },
+};
+
+const imagesArraySchema = {
+  type: "array",
+  description:
+    "Images to attach. Each item is { url } or { base64, filename? } (plain URL " +
+    "strings also accepted). External URLs and base64 are uploaded to the store bucket.",
+  items: imageItemSchema,
+};
+
+// Lift any `_image_warnings` collected during rehosting into the tool result so
+// failures are reported to the user instead of silently dropped.
+const withWarnings = (result, warnings) =>
+  warnings.length ? { ...result, _image_warnings: warnings } : result;
 
 const paging = {
   limit: { type: "number", description: "Max results (default 20)." },
@@ -109,7 +144,10 @@ export const tools = [
     name: "create_product",
     description:
       "Create a product. Provide options (e.g. Size/Color) and variants that reference those options. " +
-      "Variant prices use major currency units (25 = $25.00). Images are passed as an array of public URLs. " +
+      "Variant prices use major currency units (25 = $25.00). " +
+      "IMAGES: pass `images` as an array of { url } or { base64, filename? } (plain URL strings also work). " +
+      "If you were given photos/attachments and have no public URL, pass them as { base64 } — do NOT skip them. " +
+      "External URLs are downloaded and re-hosted to the store bucket automatically; `thumbnail` defaults to the first image. " +
       "Set status 'published' to make it live, or 'draft' to stage it. " +
       "Example variant: { title:'Medium', sku:'TL-M', options:{ Size:'M' }, prices:[{ amount:25, currency_code:'usd' }], manage_inventory:true }.",
     inputSchema: {
@@ -125,12 +163,13 @@ export const tools = [
           enum: ["draft", "proposed", "published", "rejected"],
           description: "Defaults to 'draft'.",
         },
-        thumbnail: { type: "string", description: "Public image URL for the main thumbnail." },
-        images: {
-          type: "array",
-          description: "Array of image objects: [{ url }] or array of URL strings.",
-          items: {},
+        thumbnail: {
+          type: "string",
+          description:
+            "Main thumbnail: a public image URL, or base64 image data. " +
+            "Re-hosted to the bucket if external. Defaults to the first image when omitted.",
         },
+        images: imagesArraySchema,
         options: {
           type: "array",
           description: "e.g. [{ title:'Size', values:['S','M','L'] }].",
@@ -170,9 +209,30 @@ export const tools = [
     },
     handler: async (args) => {
       const body = { status: "draft", ...args };
-      if (Array.isArray(body.images)) {
-        body.images = body.images.map((im) => (typeof im === "string" ? { url: im } : im));
+      const warnings = [];
+
+      // Re-host images (URLs + base64) to the store bucket before create.
+      if (body.images !== undefined) {
+        const { urls, failed } = await rehostEntries(body.images);
+        body.images = urls.map((url) => ({ url }));
+        for (const f of failed) warnings.push(`image ${f.input}: ${f.error}`);
       }
+
+      // Re-host an explicit thumbnail; drop (and warn) if it fails.
+      if (body.thumbnail !== undefined && body.thumbnail !== null && body.thumbnail !== "") {
+        const { urls, failed } = await rehostEntries([body.thumbnail]);
+        if (urls[0]) body.thumbnail = urls[0];
+        else {
+          delete body.thumbnail;
+          if (failed[0]) warnings.push(`thumbnail ${failed[0].input}: ${failed[0].error}`);
+        }
+      }
+
+      // Default thumbnail to the first successfully hosted image.
+      if (!body.thumbnail && Array.isArray(body.images) && body.images[0]?.url) {
+        body.thumbnail = body.images[0].url;
+      }
+
       if (Array.isArray(body.category_ids)) {
         body.categories = body.category_ids.map((id) => ({ id }));
         delete body.category_ids;
@@ -181,13 +241,19 @@ export const tools = [
         body.sales_channels = body.sales_channel_ids.map((id) => ({ id }));
         delete body.sales_channel_ids;
       }
-      return ok(await medusa("POST", "/admin/products", { body }));
+      const result = await medusa("POST", "/admin/products", { body });
+      return ok(withWarnings(result, warnings));
     },
   },
   {
     name: "update_product",
     description:
-      "Update fields on an existing product (title, description, status, thumbnail, collection_id, etc.). Only include fields you want to change. To publish: set status='published'.",
+      "Update fields on an existing product (title, description, status, thumbnail, collection_id, etc.). " +
+      "Only include fields you want to change. To publish: set status='published'. " +
+      "IMAGES: pass `images` as { url } or { base64, filename? } items (plain URL strings also work); " +
+      "external URLs and base64 are re-hosted to the store bucket. By default new images are APPENDED to the " +
+      "product's existing images (image_mode='append'); set image_mode='replace' to overwrite the whole list. " +
+      "To upload photos you were given, pass them as { base64 } here or use add_product_images.",
     inputSchema: {
       type: "object",
       additionalProperties: true,
@@ -198,13 +264,56 @@ export const tools = [
         description: { type: "string" },
         handle: { type: "string" },
         status: { type: "string", enum: ["draft", "proposed", "published", "rejected"] },
-        thumbnail: { type: "string" },
+        thumbnail: {
+          type: "string",
+          description: "Public image URL or base64 image data; re-hosted if external.",
+        },
+        images: imagesArraySchema,
+        image_mode: {
+          type: "string",
+          enum: ["append", "replace"],
+          description:
+            "How `images` is applied. 'append' (default) keeps existing images and adds the new ones; " +
+            "'replace' overwrites the entire image list.",
+        },
         collection_id: { type: "string" },
       },
       required: ["id"],
     },
-    handler: async ({ id, ...body }) =>
-      ok(await medusa("POST", `/admin/products/${id}`, { body })),
+    handler: async ({ id, image_mode = "append", ...body }) => {
+      const warnings = [];
+
+      if (body.images !== undefined) {
+        const { urls, failed } = await rehostEntries(body.images);
+        for (const f of failed) warnings.push(`image ${f.input}: ${f.error}`);
+
+        let finalUrls = urls;
+        if (image_mode === "append") {
+          // POST /admin/products/:id replaces the image list, so fetch the
+          // current images and send old + new together.
+          const existing = await medusa("GET", `/admin/products/${id}`, {
+            query: { fields: "id,*images" },
+          });
+          const current = (existing.product?.images || [])
+            .map((im) => im.url)
+            .filter(Boolean);
+          finalUrls = [...current, ...urls];
+        }
+        body.images = dedupeUrls(finalUrls).map((url) => ({ url }));
+      }
+
+      if (body.thumbnail !== undefined && body.thumbnail !== null && body.thumbnail !== "") {
+        const { urls, failed } = await rehostEntries([body.thumbnail]);
+        if (urls[0]) body.thumbnail = urls[0];
+        else {
+          delete body.thumbnail;
+          if (failed[0]) warnings.push(`thumbnail ${failed[0].input}: ${failed[0].error}`);
+        }
+      }
+
+      const result = await medusa("POST", `/admin/products/${id}`, { body });
+      return ok(withWarnings(result, warnings));
+    },
   },
   {
     name: "delete_product",
@@ -215,6 +324,101 @@ export const tools = [
       required: ["id"],
     },
     handler: async ({ id }) => ok(await medusa("DELETE", `/admin/products/${id}`)),
+  },
+
+  // ---- Product images ----------------------------------------------------
+  {
+    name: "upload_product_image",
+    description:
+      "Upload one or more images into the store's file bucket and get back their { id, url }. " +
+      "CALL THIS (or pass base64 to create_product/update_product) whenever you were given photos or " +
+      "attachments and have no public URL — never skip images because you lack a URL. " +
+      "Provide `url` (a public image URL to fetch), `base64` (raw image data, 'data:...;base64,' prefix optional), " +
+      "or `images` (several of either at once). Accepts JPEG, PNG, WEBP up to the size limit. " +
+      "Uploads go through Medusa's file module, so any watermark/file provider still applies. " +
+      "The returned url is the one to put in a product's images/thumbnail.",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        url: { type: "string", description: "Public image URL to download and upload." },
+        base64: {
+          type: "string",
+          description: "Base64 image data (data: prefix optional). Use for attached photos.",
+        },
+        filename: { type: "string", description: "Optional filename for a single url/base64 upload." },
+        images: imagesArraySchema,
+      },
+    },
+    handler: async ({ url, base64, filename, images }) => {
+      const entries = [];
+      if (Array.isArray(images)) entries.push(...images);
+      if (url) entries.push({ url, filename });
+      if (base64) entries.push({ base64, filename });
+      if (entries.length === 0) {
+        return fail("Provide `url`, `base64`, or `images` to upload.");
+      }
+
+      const uploaded = [];
+      const failed = [];
+      for (const entry of entries) {
+        try {
+          uploaded.push(await uploadEntry(entry));
+        } catch (e) {
+          failed.push({ input: describeEntry(entry), error: e.message });
+        }
+      }
+
+      if (uploaded.length === 0) {
+        return fail(
+          `All uploads failed: ${failed.map((f) => `${f.input} (${f.error})`).join("; ")}`
+        );
+      }
+      // Single clean input, single success -> return the bare { id, url }.
+      if (entries.length === 1 && failed.length === 0) return ok(uploaded[0]);
+      return ok({ uploaded, failed });
+    },
+  },
+  {
+    name: "add_product_images",
+    description:
+      "Upload images (public URLs or base64) and APPEND them to an existing product. " +
+      "Convenience wrapper over upload_product_image + update_product. " +
+      "Existing images are preserved. Optionally set the first new image as the thumbnail.",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        product_id: { type: "string", description: "Target product id (prod_...)." },
+        images: imagesArraySchema,
+        set_thumbnail: {
+          type: "boolean",
+          description: "If true, set the first newly uploaded image as the product thumbnail.",
+        },
+      },
+      required: ["product_id", "images"],
+    },
+    handler: async ({ product_id, images, set_thumbnail = false }) => {
+      const { urls, failed } = await rehostEntries(images);
+      if (urls.length === 0) {
+        return fail(
+          `No images could be uploaded: ${failed
+            .map((f) => `${f.input} (${f.error})`)
+            .join("; ")}`
+        );
+      }
+
+      const existing = await medusa("GET", `/admin/products/${product_id}`, {
+        query: { fields: "id,*images" },
+      });
+      const current = (existing.product?.images || []).map((im) => im.url).filter(Boolean);
+      const body = { images: dedupeUrls([...current, ...urls]).map((url) => ({ url })) };
+      if (set_thumbnail && urls[0]) body.thumbnail = urls[0];
+
+      const result = await medusa("POST", `/admin/products/${product_id}`, { body });
+      const warnings = failed.map((f) => `image ${f.input}: ${f.error}`);
+      return ok(withWarnings({ ...result, uploaded: urls }, warnings));
+    },
   },
 
   // ---- Variants ----------------------------------------------------------

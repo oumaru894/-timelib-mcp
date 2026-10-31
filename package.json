@@ -12,7 +12,9 @@
     "start:http": "node src/http-server.mjs",
     "create-key": "node scripts/create-api-key.mjs",
     "smoke": "node scripts/smoke-test.mjs",
-    "seed:sanity": "node scripts/seed-sanity.mjs"
+    "smoke:images": "node scripts/smoke-images.mjs",
+    "seed:sanity": "node scripts/seed-sanity.mjs",
+    "test": "node --test \"test/*.test.mjs\""
   },
   "engines": {
     "node": ">=20"

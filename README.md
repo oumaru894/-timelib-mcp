@@ -20,6 +20,7 @@ and the agent creates it.
 |------|-------|
 | Orientation | `get_store_context` (regions, currencies, sales channels, locations) |
 | Products | `list_products`, `get_product`, `create_product`, `update_product`, `delete_product` |
+| Product images | `upload_product_image`, `add_product_images` |
 | Variants | `create_variant`, `update_variant`, `delete_variant` |
 | Inventory | `list_inventory_items`, `set_inventory_level` |
 | Catalog | `list_collections`, `create_collection`, `list_categories`, `create_category`, `list_product_tags`, `list_product_types` |
@@ -229,6 +230,6 @@ curl https://YOUR-MCP-DOMAIN.up.railway.app/    # -> "auth":{"static_token":true
 - **New products default to `draft`.** Ask the agent to set `status: "published"` (or use `update_product`) to make them live.
 - **Destructive actions** (`delete_product`, deletes via `medusa_admin_request`) are permanent — the agent is instructed to confirm with you first, but review before approving.
 - The secret API key has full admin access. Keep `.env` out of version control (already in `.gitignore`) and revoke the key in the Medusa admin if it leaks.
-- Product **images** are passed as public URLs. To upload local files first, use the Medusa admin UI or extend the server with the `/admin/uploads` endpoint via `medusa_admin_request`.
+- Product **images** can be given as public URLs **or** base64 image data. Any image not already on your bucket (`MEDUSA_ASSETS_BASE_URL`, default the TimeLib Railway bucket) is downloaded/decoded server-side and uploaded through Medusa's file module (`POST /admin/uploads`), so supplier URLs that block hotlinking or expire end up safely re-hosted — and any watermark/file provider still applies. Use `upload_product_image` to upload and get `{ id, url }`, or `add_product_images` to upload + append to a product. `create_product`/`update_product` auto-rehost their `images`/`thumbnail`; on `update_product`, new images are **appended** by default (`image_mode: "replace"` to overwrite). Allowed: JPEG/PNG/WEBP up to `MAX_IMAGE_BYTES` (default 10 MB). Failed images are reported under `_image_warnings`, never dropped silently.
 - **Hosted server = full admin access behind one token.** Anyone with the `MCP_AUTH_TOKEN` and the URL can manage your store. Use a long random token, store it only in Railway variables + your client config, and rotate it (change the variable, redeploy) if it leaks.
 - **OAuth secrets:** `OWNER_PASSWORD` is your login to approve claude.ai access — make it strong. Changing `OAUTH_JWT_SECRET` (or a redeploy that loses it) invalidates all issued tokens and registered connectors, so clients must reconnect. Keep it stable in Railway variables.
